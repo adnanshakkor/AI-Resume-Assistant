@@ -20,7 +20,19 @@ from pypdf import PdfReader
 
 load_dotenv()
 
-DEFAULT_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+DEFAULT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+NON_CHAT_KEYWORDS = ("whisper", "tts", "guard", "orpheus", "embed", "transcribe")
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def list_chat_models(api_key: str) -> list:
+    """Ask Groq which chat models this key can actually use."""
+    client = Groq(api_key=api_key)
+    ids = []
+    for m in client.models.list().data:
+        if getattr(m, "active", True) and not any(k in m.id.lower() for k in NON_CHAT_KEYWORDS):
+            ids.append(m.id)
+    return sorted(ids)
 MAX_TOKENS = 4096
 
 
@@ -160,7 +172,21 @@ with st.sidebar:
         value=get_default_api_key(),
         help="Get a key at console.groq.com. Stored only in this session.",
     )
-    model = st.text_input("Model", value=DEFAULT_MODEL)
+    available_models = []
+    if api_key.strip():
+        try:
+            available_models = list_chat_models(api_key.strip())
+        except Exception as e:  # noqa: BLE001
+            st.warning(f"Couldn't load model list: {e}")
+
+    if available_models:
+        if DEFAULT_MODEL in available_models:
+            default_index = available_models.index(DEFAULT_MODEL)
+        else:
+            default_index = 0
+        model = st.selectbox("Model", available_models, index=default_index)
+    else:
+        model = st.text_input("Model", value=DEFAULT_MODEL)
 
     st.divider()
     st.subheader("Your resume")
