@@ -1,39 +1,37 @@
-"""Resume Assistant AI - a Streamlit app powered by Claude.
+"""Resume Assistant AI - a Streamlit app powered by Groq.
 
-Run:
+Run locally:
     pip install -r requirements.txt
-    export ANTHROPIC_API_KEY="your-key"   # or enter it in the sidebar
+    export GROQ_API_KEY="your-key"   # or enter it in the sidebar
     streamlit run app.py
+
+On Streamlit Cloud, add this in Settings -> Secrets:
+    GROQ_API_KEY = "gsk_..."
 """
 
 import io
 import os
 
 import streamlit as st
-from anthropic import Anthropic, APIError
 from docx import Document
 from dotenv import load_dotenv
+from groq import APIError, Groq
 from pypdf import PdfReader
 
 load_dotenv()
 
-# Remove variables that make the SDK send a "Bearer" token instead of the API key
-# (this is what causes "401 Invalid bearer token").
-for _var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
-    os.environ.pop(_var, None)
+DEFAULT_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+MAX_TOKENS = 4096
 
 
 def get_default_api_key() -> str:
     """Read the API key from Streamlit secrets, falling back to the environment."""
     try:
-        key = st.secrets.get("ANTHROPIC_API_KEY", "")
+        key = st.secrets.get("GROQ_API_KEY", "")
     except Exception:  # noqa: BLE001 - no secrets file when running locally
         key = ""
-    return (key or os.getenv("ANTHROPIC_API_KEY", "")).strip()
+    return (key or os.getenv("GROQ_API_KEY", "")).strip()
 
-
-DEFAULT_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
-MAX_TOKENS = 4096
 
 SYSTEM_PROMPT = """You are an expert resume coach and career advisor with years of \
 experience in recruiting and hiring across industries.
@@ -81,6 +79,12 @@ QUICK_ACTIONS = {
     ),
 }
 
+NEEDS_JOB_DESCRIPTION = {
+    QUICK_ACTIONS["🎯 Tailor to job"],
+    QUICK_ACTIONS["💌 Cover letter"],
+    QUICK_ACTIONS["🎤 Interview prep"],
+}
+
 
 # ----------------------------------------------------------------------------
 # Helpers
@@ -121,16 +125,17 @@ def build_system_prompt(resume: str, job_description: str) -> str:
     return SYSTEM_PROMPT.format(context="\n\n".join(sections))
 
 
-def stream_reply(client: Anthropic, model: str, system: str, messages: list):
-    """Yield text chunks from Claude as they arrive."""
-    with client.messages.stream(
+def stream_reply(client: Groq, model: str, system: str, messages: list):
+    """Yield text chunks from the model as they arrive."""
+    stream = client.chat.completions.create(
         model=model,
         max_tokens=MAX_TOKENS,
-        system=system,
-        messages=messages,
-    ) as stream:
-        for text in stream.text_stream:
-            yield text
+        messages=[{"role": "system", "content": system}] + messages,
+        stream=True,
+    )
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
 
 
 # ----------------------------------------------------------------------------
@@ -150,10 +155,10 @@ with st.sidebar:
     st.header("Setup")
 
     api_key = st.text_input(
-        "Anthropic API key",
+        "Groq API key",
         type="password",
         value=get_default_api_key(),
-        help="Get a key at console.anthropic.com. Stored only in this session.",
+        help="Get a key at console.groq.com. Stored only in this session.",
     )
     model = st.text_input("Model", value=DEFAULT_MODEL)
 
@@ -206,14 +211,13 @@ prompt = pending_prompt or typed_prompt
 
 # ---- Handle a new prompt ----------------------------------------------------
 if prompt:
-    if not api_key:
-        st.error("Please enter your Anthropic API key in the sidebar.")
+    if not api_key.strip():
+        st.error("Please enter your Groq API key in the sidebar (or add GROQ_API_KEY to Secrets).")
         st.stop()
     if not st.session_state.resume_text.strip() and not typed_prompt:
         st.warning("Upload or paste your resume first, then try again.")
         st.stop()
-    if prompt in (QUICK_ACTIONS["🎯 Tailor to job"], QUICK_ACTIONS["💌 Cover letter"], QUICK_ACTIONS["🎤 Interview prep"]) \
-            and not job_description.strip():
+    if prompt in NEEDS_JOB_DESCRIPTION and not job_description.strip():
         st.warning("This action works best with a job description. Paste one in the sidebar.")
         st.stop()
 
@@ -221,13 +225,13 @@ if prompt:
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    client = Anthropic(api_key=api_key.strip())
+    client = Groq(api_key=api_key.strip())
     system = build_system_prompt(st.session_state.resume_text.strip(), job_description.strip())
 
     with st.chat_message("assistant"):
         try:
             reply = st.write_stream(
-                stream_reply(client, model, system, st.session_state.messages)
+                stream_reply(client, model.strip(), system, st.session_state.messages)
             )
             st.session_state.messages.append({"role": "assistant", "content": reply})
 
@@ -239,7 +243,7 @@ if prompt:
             )
         except APIError as e:
             st.session_state.messages.pop()  # drop the unanswered user turn
-            st.error(f"Claude API error: {e}")
+            st.error(f"Groq API error: {e}")
         except Exception as e:  # noqa: BLE001
             st.session_state.messages.pop()
             st.error(f"Something went wrong: {e}")
