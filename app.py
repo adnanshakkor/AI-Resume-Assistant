@@ -17,6 +17,21 @@ from pypdf import PdfReader
 
 load_dotenv()
 
+# Remove variables that make the SDK send a "Bearer" token instead of the API key
+# (this is what causes "401 Invalid bearer token").
+for _var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+    os.environ.pop(_var, None)
+
+
+def get_default_api_key() -> str:
+    """Read the API key from Streamlit secrets, falling back to the environment."""
+    try:
+        key = st.secrets.get("ANTHROPIC_API_KEY", "")
+    except Exception:  # noqa: BLE001 - no secrets file when running locally
+        key = ""
+    return (key or os.getenv("ANTHROPIC_API_KEY", "")).strip()
+
+
 DEFAULT_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 MAX_TOKENS = 4096
 
@@ -137,7 +152,7 @@ with st.sidebar:
     api_key = st.text_input(
         "Anthropic API key",
         type="password",
-        value=os.getenv("ANTHROPIC_API_KEY", ""),
+        value=get_default_api_key(),
         help="Get a key at console.anthropic.com. Stored only in this session.",
     )
     model = st.text_input("Model", value=DEFAULT_MODEL)
@@ -206,7 +221,7 @@ if prompt:
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    client = Anthropic(api_key=api_key)
+    client = Anthropic(api_key=api_key.strip())
     system = build_system_prompt(st.session_state.resume_text.strip(), job_description.strip())
 
     with st.chat_message("assistant"):
